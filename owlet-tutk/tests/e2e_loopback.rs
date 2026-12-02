@@ -91,6 +91,7 @@ fn run_udp(mode: &str) {
         Command::new(BIN)
             .args([
                 "fake-camera",
+                "--sensors",
                 "--ip",
                 "127.0.0.1",
                 "--port",
@@ -136,6 +137,7 @@ fn run_udp(mode: &str) {
         UID,
         PASSWORD,
         &[
+            "--sensors",
             "--out",
             sink.to_str().unwrap(),
             "--security",
@@ -145,6 +147,7 @@ fn run_udp(mode: &str) {
         ],
     );
     success(&normal);
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("owlet-sensor {\"temperature\":22,\"humidity\":45}"));
     let received = fs::read(sink).unwrap();
     assert_eq!(received.len(), source.len());
     assert_eq!(sha256(&received), sha256(&source));
@@ -259,18 +262,18 @@ fn dtls_loopback() {
 // This check remains available on build hosts that prohibit UDP bind().
 #[test]
 fn process_local_stream() {
-    run_process_local("process-local", owlet_tutk::Security::Simple, false);
+    run_process_local("process-local", owlet_tutk::Security::Simple, false, false);
 }
 
 #[cfg(feature = "dtls")]
 #[test]
 fn process_local_dtls() {
-    run_process_local("process-local-dtls", owlet_tutk::Security::Dtls, false);
+    run_process_local("process-local-dtls", owlet_tutk::Security::Dtls, false, false);
 }
 
 #[test]
 fn process_local_resend() {
-    run_process_local("process-local-resend", owlet_tutk::Security::Simple, true);
+    run_process_local("process-local-resend", owlet_tutk::Security::Simple, true, false);
 }
 
 #[cfg(feature = "dtls")]
@@ -280,10 +283,16 @@ fn process_local_dtls_resend() {
         "process-local-dtls-resend",
         owlet_tutk::Security::Dtls,
         true,
+        false,
     );
 }
 
-fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool) {
+#[test]
+fn process_local_sensor_recovery_after_extended_packet_loss() {
+    run_process_local("process-local-sensor-recovery", owlet_tutk::Security::Simple, true, true);
+}
+
+fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool, sensor_loss: bool) {
     use owlet_tutk::{client, device, Config, Datagram};
     use std::{
         io,
@@ -303,6 +312,9 @@ fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool) {
         resend: bool,
         dropped_media: std::sync::atomic::AtomicBool,
         recovered_media: std::sync::atomic::AtomicBool,
+        sensor_loss: bool,
+        first_sensor: Mutex<Option<std::time::Instant>>,
+        dropped_sensors: std::sync::atomic::AtomicUsize,
     }
     impl Datagram for Endpoint {
         fn send_to(&self, bytes: &[u8], dest: SocketAddr) -> io::Result<()> {
@@ -318,6 +330,17 @@ fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool) {
                     .send((b.to_vec(), self.address))
                     .map_err(io::Error::other)
             };
+            if self.sensor_loss && p.header.opcode == Opcode::ClientData && p.header.dtype == 0 {
+                if let Some(f) = Fragment::parse(&p.payload[12..]) {
+                    if f.kind == 0 && f.flags == 0x70 && f.bytes.get(..4) == Some(&0x3c0u32.to_le_bytes()) {
+                        let mut first = self.first_sensor.lock().unwrap();
+                        if first.get_or_insert_with(std::time::Instant::now).elapsed() < Duration::from_secs(3) {
+                            self.dropped_sensors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             if p.header.opcode == Opcode::DeviceData && p.header.dtype == 0 {
                 let av = &p.payload[12..];
                 // Lose the final ACK for the three-fragment start command once.
@@ -390,6 +413,9 @@ fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool) {
             resend,
             dropped_media: false.into(),
             recovered_media: false.into(),
+            sensor_loss,
+            first_sensor: Mutex::new(None),
+            dropped_sensors: 0.into(),
         })
     };
     let client_socket = endpoint("127.0.0.1:40000".parse().unwrap(), tx_b, rx_a);
@@ -400,11 +426,12 @@ fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool) {
         auth_key: Some(KEY.as_bytes().try_into().unwrap()),
         dest: addr,
         timeout: Duration::from_millis(250),
-        fps: 25,
+        fps: if sensor_loss { 3 } else { 25 },
         key_mask: mask,
         security,
         resend,
         start: (0x200, vec![0xab; 2400]),
+        sensors: true,
         ..Config::default()
     };
     let source = fixture();
@@ -423,9 +450,23 @@ fn run_process_local(mode: &str, security: owlet_tutk::Security, resend: bool) {
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].uid, UID);
     let mut sink = Vec::new();
-    client::stream(client_socket.clone(), &cfg, &mut sink).unwrap();
+    let mut readings = Vec::new();
+    let mut first_reading = None;
+    client::stream_with_sensors(client_socket.clone(), &cfg, &mut sink, &mut |v| {
+        first_reading.get_or_insert_with(std::time::Instant::now);
+        readings.push(v);
+    }).unwrap();
+    assert!(readings.iter().any(|r| r.temperature == Some(22) && r.humidity == Some(45)));
     assert_eq!(hex(&sha256(&sink)), hex(&sha256(&source)));
     assert!(source == sink);
+    if sensor_loss {
+        // The entire initial two-second request/retry window was lost.
+        // Scheduling can reduce the number of retries; recovery timing, rather
+        // than an exact packet count, proves polling resumed after backoff.
+        assert!(client_socket.dropped_sensors.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        let first_request = client_socket.first_sensor.lock().unwrap().unwrap();
+        assert!(first_reading.unwrap().duration_since(first_request) >= Duration::from_secs(10));
+    }
     if resend && security == owlet_tutk::Security::Simple {
         assert!(sender
             .dropped_media
