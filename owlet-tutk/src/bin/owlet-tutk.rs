@@ -25,6 +25,8 @@ const USAGE: &str = "owlet-tutk search|stream|fake-camera [options]
   --h264 FILE            camera input in Annex B format
   --fps N                camera frames per second (default 15)
   --start-on-login       stream camera input immediately after AV login
+  --sensors              emit bounded local room telemetry JSON on stderr
+  --sensor-timeout N     reconnect after N seconds without replies (default 120; 0 disables)
   --resend               request packet retransmission (stream)
   --loop                 repeat camera input
   --timeout SECONDS      search or handshake timeout (default 5)
@@ -95,6 +97,10 @@ fn run() -> io::Result<()> {
                 cfg.trace = true;
                 continue;
             }
+            "--sensors" if cmd != "search" => {
+                cfg.sensors = true;
+                continue;
+            }
             "--resend" if cmd == "stream" => {
                 cfg.resend = true;
                 continue;
@@ -124,6 +130,7 @@ fn run() -> io::Result<()> {
             }
             "--bind-port" => bind_port = v.parse().map_err(|_| bad("invalid bind port"))?,
             "--timeout" => cfg.timeout = seconds(&v)?,
+            "--sensor-timeout" => cfg.sensor_timeout = if v == "0" { Duration::ZERO } else { seconds(&v)? },
             "--duration" => cfg.duration = Some(seconds(&v)?),
             "--uid" => cfg.uid = v,
             "--name" => cfg.name = v,
@@ -225,7 +232,10 @@ fn run() -> io::Result<()> {
             } else {
                 Box::new(fs::File::create(output)?)
             };
-            client::stream(socket, &cfg, &mut sink)
+            client::stream_with_sensors(socket, &cfg, &mut sink, &mut |reading| {
+                // Bounded records; portal continuously drains stderr independently.
+                let _ = writeln!(io::stderr().lock(), "{}", reading.event());
+            })
         }
     }
 }

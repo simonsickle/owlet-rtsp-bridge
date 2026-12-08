@@ -38,6 +38,7 @@ pub(crate) struct Controls {
     reset_id: Option<u16>,
 }
 impl Controls {
+    pub fn expected_frame(&self) -> u32 { self.next }
     /// Apply an inner control. A new reset ID needs a 0x23 reply (D_av 4.4).
     pub fn apply_inner(
         &mut self,
@@ -69,7 +70,7 @@ impl Controls {
             _ => None,
         }
     }
-    pub fn accept(&mut self, p: Fragment<'_>) -> Option<(u32, Vec<u8>, u16)> {
+    pub fn accept(&mut self, p: Fragment<'_>) -> Option<(u8, u32, Vec<u8>, u16)> {
         if p.kind != 0 || !matches!(p.flags, USER | INNER) || p.frame != self.next {
             return None;
         }
@@ -81,12 +82,13 @@ impl Controls {
         }
         let bytes = pieces.insert(p)?;
         let number = pieces.last_packet;
+        let subtype = *subtype;
         self.pieces = None;
         if bytes.len() < 4 {
             return None;
         }
         self.next = self.next.wrapping_add(1);
-        Some((u32le(&bytes, 0), bytes[4..].to_vec(), number))
+        Some((subtype, u32le(&bytes, 0), bytes[4..].to_vec(), number))
     }
 }
 pub(crate) struct Ack {
