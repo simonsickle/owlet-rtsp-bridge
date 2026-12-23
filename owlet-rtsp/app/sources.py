@@ -174,15 +174,20 @@ def overlay_video_args() -> list[str] | None:
     """
     if os.environ.get("OWLET_OVERLAY") != "1":
         return None
-    variant = os.environ.get("OWLET_OVERLAY_VARIANT", "baseline").strip().lower()
+    variant = os.environ.get("OWLET_OVERLAY_VARIANT", "C").strip().lower()
     if variant not in {"baseline", "control", "a", "b", "c"}:
         raise SourceUnavailable("OWLET_OVERLAY_VARIANT must be baseline, control, A, B or C")
     label = os.environ.get("OWLET_OVERLAY_LABEL", "Owlet").strip()
     if not _LABEL_OK.fullmatch(label):
         raise SourceUnavailable("Overlay label: up to 40 letters, digits, spaces or . _ ( ) # & + -")
-    preset = os.environ.get("OWLET_OVERLAY_PRESET", "veryfast").strip()
+    preset = os.environ.get("OWLET_OVERLAY_PRESET", "superfast").strip()
     if preset not in _PRESETS:
         raise SourceUnavailable(f"Overlay preset must be one of {', '.join(sorted(_PRESETS))}")
+    threads = os.environ.get("OWLET_OVERLAY_THREADS", "1").strip().lower()
+    if threads == "auto":
+        threads = "0"
+    elif not re.fullmatch(r"[0-9]|[12][0-9]|3[0-2]", threads):
+        raise SourceUnavailable("OWLET_OVERLAY_THREADS must be auto or 0 to 32")
     maxrate = os.environ.get("OWLET_OVERLAY_MAXRATE", "2500k").strip()
     if not re.fullmatch(r"[1-9][0-9]{2,4}k", maxrate):
         raise SourceUnavailable("Overlay max rate must look like 2500k")
@@ -217,6 +222,7 @@ def overlay_video_args() -> list[str] | None:
         # Match the camera's own stream: Main profile, level 4.0, and a
         # keyframe every second (15 frames).
         "-c:v", "libx264", "-preset", preset, "-tune", "zerolatency",
+        "-threads:v", threads,
         "-profile:v", "main", "-level:v", "4.0",
         "-pix_fmt", "yuv420p", "-crf", "23",
         "-maxrate", maxrate, "-bufsize", bufsize,
