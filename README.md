@@ -57,9 +57,11 @@ Compose reads the root `.env` file. Run `docker compose up -d` after you change 
 | `OWLET_CERT` | Built-in Owlet signing certificate fingerprint | Certificate fingerprint for Firebase requests. |
 | `OWLET_V2_LIVE_AUDIO` | Empty | Set to `1` to request the camera microphone and publish it as an AAC track (48 kHz stereo, 128 kbps) next to the video. |
 | `OWLET_V2_AUDIO_GAIN_DB` | `10` | Audio gain in dB, from -20 to 30. A limiter keeps peaks below clipping. |
-| `OWLET_OVERLAY` | Empty | Set to `1` to draw the date and time on the video. A second ffmpeg then decodes, draws and re-encodes the video with x264: roughly one Raspberry Pi 5 core at 1080p and 15 fps, plus a little latency. Audio is copied. |
+| `OWLET_OVERLAY` | Empty | Set to `1` to draw the date and time on the video. A second ffmpeg then decodes, draws and re-encodes the video with x264: CPU usage and latency depend on scene complexity. Audio is copied. |
 | `OWLET_OVERLAY_LABEL` | `Owlet` | Text after the time. Up to 40 letters, digits, spaces or `. _ ( ) # & + -`. |
-| `OWLET_OVERLAY_PRESET` | `veryfast` | x264 preset: `ultrafast` uses the least CPU, `medium` the most. |
+| `OWLET_OVERLAY_VARIANT` | `C` | Normalize to 15 fps and request one H.264 slice per frame. See the historical V2.3.5 trials for diagnostic alternatives. |
+| `OWLET_OVERLAY_THREADS` | `1` | x264 encoder threads, 1–32. Use `auto` or `0` for automatic selection. The decoder stays single-threaded. |
+| `OWLET_OVERLAY_PRESET` | `superfast` | x264 preset: `ultrafast` uses the least CPU, `medium` the most. |
 | `OWLET_OVERLAY_MAXRATE` | `2500k` | Video bitrate cap for the re-encode. |
 | `OWLET_OVERLAY_FONT` | DejaVu Sans Bold | Font file for the overlay. |
 | `TZ` | UTC | Time zone of the overlay clock, for example `America/New_York`. |
@@ -85,3 +87,26 @@ This project is not affiliated with Owlet or ThroughTek.
 ## Licence
 
 AGPL-3.0. See [LICENSE](LICENSE).
+
+
+## V2.3.6 overlay candidate
+
+Overlay remains opt-in. Existing Compose values override the defaults. For the
+Pi 5 trial set `OWLET_OVERLAY=1`, `OWLET_OVERLAY_VARIANT=C`,
+`OWLET_OVERLAY_PRESET=superfast` and `OWLET_OVERLAY_THREADS=1`.
+Keep a copy of your working Compose file and previous image for rollback.
+The [V2.3.5 trial notes](owlet-rtsp/OVERLAY-TRIALS.md) describe older defaults.
+
+Run the offline regression benchmark from the repository root with a locally built image.
+
+```sh
+docker run --rm -i --network none --cpus 2 --memory 1g --entrypoint python \
+  owlet-bridge-v2:2.3.6-arm64 -u - < owlet-rtsp/tests/encoder_bench.py
+```
+
+The benchmark uses synthetic 1080p15 video and silent AAC. Each row reports
+three-run medians. CPU measures CPU seconds per 100 seconds of video.
+RSS is peak encoder-process memory in MiB. Speed is throughput relative to
+real time. SSIM excludes the clock area. The short clips can exceed the
+nominal bitrate while the encoder buffer fills. Check Protect iOS live view,
+reopens, playback, recording continuity and audio sync before promoting a build.
