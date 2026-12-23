@@ -110,3 +110,22 @@ RSS is peak encoder-process memory in MiB. Speed is throughput relative to
 real time. SSIM excludes the clock area. The short clips can exceed the
 nominal bitrate while the encoder buffer fills. Check Protect iOS live view,
 reopens, playback, recording continuity and audio sync before promoting a build.
+
+### APP-01 initial live validation (2026-12-22)
+
+**Passed initial Protect iOS live playback** with the overlay enabled on
+Raspberry Pi 5 (ARM64), variant C, `superfast`, one x264 encoder thread.
+The bridge reported healthy, HTTP 200, active media and no stale streams.
+The Pi reported 54.3 °C and `throttled=0x0`.
+
+| Bridge container | V2.3.5 | V2.3.6 | Relative reduction |
+| --- | ---: | ---: | ---: |
+| Docker CPU (100% per core) | 75.14% | 49.61% | 34.0% |
+| Docker memory | 295.3 MiB | 161.6 MiB | 45.3% |
+
+These are individual snapshots excluding ONVIF. The V2.3.6 sample was taken
+about 30 seconds after startup. Sustained savings remain unverified.
+
+Pending before promotion: repeat live-view opens, verify recorded playback,
+recording continuity and audio sync, and complete a 24-hour soak checking
+restarts, stale streams, CPU and memory growth.
