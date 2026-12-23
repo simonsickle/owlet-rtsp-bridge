@@ -16,7 +16,7 @@ CAMERA = {"id": 1, "lan_ip": "192.0.2.10", "tutk_uid": "ABCDEFGHJKLMNPRSTUVW", "
 def clean_env(monkeypatch):
     monkeypatch.setattr(sources.shutil, "which", lambda name: f"/usr/bin/{name}")
     for name in ("OWLET_OVERLAY", "OWLET_OVERLAY_VARIANT", "OWLET_OVERLAY_LABEL", "OWLET_OVERLAY_PRESET",
-                 "OWLET_OVERLAY_MAXRATE", "OWLET_OVERLAY_FONT", "OWLET_V2_LIVE_AUDIO"):
+                 "OWLET_OVERLAY_THREADS", "OWLET_OVERLAY_MAXRATE", "OWLET_OVERLAY_FONT", "OWLET_V2_LIVE_AUDIO"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -31,15 +31,16 @@ def test_overlay_on_reencodes_with_label(monkeypatch):
     monkeypatch.setenv("OWLET_OVERLAY_LABEL", "Owlet Crib")
     args = sources.overlay_video_args()
     vf = args[args.index("-vf") + 1]
-    assert vf.startswith("drawtext=")
+    assert vf.startswith("fps=15:round=near,drawtext=")
     assert "Owlet Crib'" in vf
     assert r"%{localtime\:%Y-%m-%d  %I\\\:%M\\\:%S %p}" in vf
     assert args[args.index("-c:v") + 1] == "libx264"
-    assert args[args.index("-preset") + 1] == "veryfast"
+    assert args[args.index("-preset") + 1] == "superfast"
+    assert args[args.index("-threads:v") + 1] == "1"
     assert args[args.index("-maxrate") + 1] == "2500k"
     assert args[args.index("-bufsize") + 1] == "5000k"
     assert args[args.index("-fps_mode") + 1] == "passthrough"
-    assert args[args.index("-x264-params") + 1] == "repeat-headers=1:fps=15"
+    assert args[args.index("-x264-params") + 1] == "repeat-headers=1:fps=15:sliced-threads=0:slices=1"
     assert args[args.index("-bsf:v") + 1] == "filter_units=remove_types=6"
     assert args[args.index("-enc_time_base:v") + 1] == "1/90000"
     assert args[args.index("-profile:v") + 1] == "main"
@@ -95,12 +96,13 @@ def test_missing_font_falls_back_to_default(monkeypatch):
     monkeypatch.setenv("OWLET_OVERLAY", "1")
     monkeypatch.setenv("OWLET_OVERLAY_FONT", "/nonexistent.ttf")
     vf = sources.overlay_video_args()[1]
-    assert "fontfile=" not in vf and vf.startswith("drawtext=text=")
+    assert "fontfile=" not in vf and vf.startswith("fps=15:round=near,drawtext=text=")
 
 
 @pytest.mark.parametrize("variant", ["baseline", "control", "A", "B", "C"])
 def test_overlay_experiment_changes_only_requested_options(monkeypatch, variant):
     monkeypatch.setenv("OWLET_OVERLAY", "1")
+    monkeypatch.setenv("OWLET_OVERLAY_VARIANT", "baseline")
     expected = sources.overlay_video_args()
     vf = expected.index("-vf") + 1
     params = expected.index("-x264-params") + 1
@@ -114,9 +116,29 @@ def test_overlay_experiment_changes_only_requested_options(monkeypatch, variant)
     assert sources.overlay_video_args() == expected
 
 
-def test_variant_is_opt_in(monkeypatch):
+def test_invalid_variant_only_checked_when_enabled(monkeypatch):
     monkeypatch.setenv("OWLET_OVERLAY_VARIANT", "invalid")
     assert sources.overlay_video_args() is None
     monkeypatch.setenv("OWLET_OVERLAY", "1")
     with pytest.raises(sources.SourceUnavailable, match="OWLET_OVERLAY_VARIANT"):
+        sources.overlay_video_args()
+
+
+@pytest.mark.parametrize("raw,expected", [("auto", "0"), ("0", "0"), ("2", "2"), ("32", "32")])
+def test_encoder_override(monkeypatch, raw, expected):
+    monkeypatch.setenv("OWLET_OVERLAY", "1")
+    monkeypatch.setenv("OWLET_OVERLAY_THREADS", raw)
+    monkeypatch.setenv("OWLET_OVERLAY_PRESET", "veryfast")
+    args = sources.overlay_video_args()
+    assert args.count("-threads:v") == 1
+    assert args[args.index("-threads:v") + 1] == expected
+    assert args[args.index("-preset") + 1] == "veryfast"
+
+
+@pytest.mark.parametrize("raw", ["", "-1", "33", "1.5", "2 -i file"])
+def test_invalid_encoder_threads(monkeypatch, raw):
+    monkeypatch.setenv("OWLET_OVERLAY_THREADS", raw)
+    assert sources.overlay_video_args() is None
+    monkeypatch.setenv("OWLET_OVERLAY", "1")
+    with pytest.raises(sources.SourceUnavailable, match="OWLET_OVERLAY_THREADS"):
         sources.overlay_video_args()
