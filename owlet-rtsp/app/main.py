@@ -226,7 +226,7 @@ async def health() -> Response:
     stale = stale_streams(await manager.status(), now)
     media = await server.healthy()
     ok = media and not stale
-    body = {"ok": ok, "media": media, "stale": stale, "time": now}
+    body = {"ok": ok, "media": media, "stale": [entry.rsplit(":", 1)[-1] for entry in stale], "time": now}
     return JSONResponse(body, status_code=200 if ok else 503)
 
 

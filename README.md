@@ -55,8 +55,27 @@ Compose reads the root `.env` file. Run `docker compose up -d` after you change 
 | `OWLET_KMS_BASE` | `https://camera-kms.owletdata.com` | Camera credential service. |
 | `OWLET_PACKAGE` | `com.owletcare.sleep` | Android package for Firebase requests. |
 | `OWLET_CERT` | Built-in Owlet signing certificate fingerprint | Certificate fingerprint for Firebase requests. |
-| `OWLET_V2_LIVE_AUDIO` | Empty | Set to `1` to request the camera microphone and publish it as an AAC track (48 kHz stereo, 128 kbps) next to the video. |
+| `OWLET_V2_LIVE_AUDIO` | `0` | Set to `1` to request the camera microphone and publish it as an AAC track (48 kHz stereo, 128 kbps) next to the video. |
 | `OWLET_V2_AUDIO_GAIN_DB` | `10` | Audio gain in dB, from -20 to 30. A limiter keeps peaks below clipping. |
+| `OWLET_VIDEO_STALL_SECONDS` | `15` | Reconnect if video or enabled audio stops for this many seconds (minimum 5). Allow twice this interval for audio startup. |
+
+## Listening while polling sensors
+
+Audio and sensor polling are independently opt-in. To use both, add these
+lines to the root `.env` and run `docker compose up -d --build`.
+
+```dotenv
+OWLET_V2_LIVE_AUDIO=1
+OWLET_SENSORS=1
+```
+
+The bridge uses one camera session for video, incoming audio and readings.
+Anyone with stream access can receive microphone audio even if your player
+is muted. Protect the stream with `RTSP_USER` and `RTSP_PASS`. If the camera
+does not supply audio, leave audio disabled to avoid repeated reconnects.
+The public `/api/health` endpoint reports stalled media by reason without
+camera paths. Check sensor freshness separately using the authenticated
+`/api/sensors` endpoint or MQTT availability.
 
 ## Optional local temperature and humidity
 
@@ -111,7 +130,7 @@ two-second delivery-ACK deadline. If no well-formed reply arrives within
 `OWLET_SENSOR_TIMEOUT` seconds, the native client closes the session and the
 portal worker reconnects automatically. Video can continue while an ordered
 control reply is missing, so neither video progress nor transport ACKs reset
-this watchdog. Reconnecting briefly interrupts video. Unsupported field values
+this watchdog. Reconnecting briefly interrupts video and any enabled audio. Unsupported field values
 in a valid reply keep the session alive while those fields stay unavailable.
 For cameras that never support replies, disable polling or set the timeout to
 zero. The CLI equivalent is `--sensor-timeout N`.
@@ -134,7 +153,7 @@ and [independent helper](https://github.com/ohlsont/ha-owlet-cam/blob/8f38afd431
 ```sh
 cargo test --locked --features dtls --manifest-path owlet-tutk/Cargo.toml
 python -m pip install -r owlet-rtsp/requirements.txt pytest==8.3.4
-python -m pytest -q owlet-rtsp/tests/test_units.py owlet-rtsp/tests/test_login_flow.py owlet-rtsp/tests/test_sensors.py
+python -m pytest -q owlet-rtsp/tests/test_units.py owlet-rtsp/tests/test_login_flow.py owlet-rtsp/tests/test_sensors.py owlet-rtsp/tests/test_audio_plan.py owlet-rtsp/tests/test_health.py
 # With ffmpeg and ffprobe installed:
 cargo build --locked --release --features dtls --manifest-path owlet-tutk/Cargo.toml
 python -m pytest -q owlet-rtsp/tests/test_native_e2e.py
@@ -145,7 +164,8 @@ user/inner dispatch, plain/DTLS loopback and packet-loss video equality, API
 authentication, per-field freshness, feeder separation and MQTT payloads.
 The native worker test deliberately withholds sensor replies while video runs,
 requires a watchdog restart, then restores replies and verifies fresh telemetry
-and decoded H.264 video through the worker and FFmpeg.
+and decoded H.264 video through the worker and FFmpeg. The audio-enabled
+case also checks that a generated tone returns as decodable 48 kHz AAC.
 They do not require a camera, cloud account or MQTT broker. Live broker/network
 outage and camera power-cycle behavior have not been validated by these tests.
 

@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import main  # noqa: E402
+
+
+def test_public_health_reports_stale_reason_without_camera_path(monkeypatch):
+    monkeypatch.setattr(main, "_stream_seen", {})
+    stream = {"path": "cam-synthetic", "ready": True, "audio": True, "audio_seen": None}
+    monkeypatch.setattr(main.manager, "status", AsyncMock(return_value=[stream]))
+    monkeypatch.setattr(main.server, "healthy", AsyncMock(return_value=True))
+    response = asyncio.run(main.health())
+    assert response.status_code == 503
+    assert json.loads(response.body)["stale"] == ["audio"]
+    assert b"cam-synthetic" not in response.body
 
 
 def test_stream_is_stale_when_not_ready_or_bytes_stop(monkeypatch):

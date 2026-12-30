@@ -24,6 +24,14 @@ WRONG_PASSWORD = "wrong-camera-fixture"
 AUTH_KEY = "Auth4321"
 
 
+@pytest.fixture(autouse=True)
+def isolate_stream_options(monkeypatch):
+    monkeypatch.delenv("OWLET_V2_LIVE_AUDIO", raising=False)
+    monkeypatch.delenv("OWLET_V2_AUDIO_GAIN_DB", raising=False)
+    monkeypatch.delenv("OWLET_FAKE_AAC_FRAME", raising=False)
+    monkeypatch.setattr(settings, "sensors_enabled", False)
+
+
 async def wait_until(condition, timeout=20):
     async with asyncio.timeout(timeout):
         while not condition():
@@ -141,14 +149,23 @@ def test_native_camera_stream(tmp_path, monkeypatch):
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-def test_sensor_reply_timeout_restarts_worker_and_recovers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("audio", [False, True])
+def test_sensor_reply_timeout_restarts_worker_and_recovers(tmp_path, monkeypatch, audio):
     if not os.access(BINARY, os.X_OK) or not shutil.which("ffmpeg"):
         pytest.skip("Requires the release DTLS client and ffmpeg")
     source = tmp_path / "loop.h264"
     output = tmp_path / "recovered.mkv"
+    fixture_env = {}
+    if audio:
+        tone = tmp_path / "tone.aac"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=8000", "-frames:a", "1",
+            "-c:a", "aac", "-b:a", "24k", "-f", "adts", str(tone)], check=True, timeout=10)
+        fixture_env["OWLET_FAKE_AAC_FRAME"] = str(tone)
+        monkeypatch.setenv("OWLET_V2_LIVE_AUDIO", "1")
     subprocess.run([
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=15",
-        "-frames:v", "30", "-c:v", "libx264", "-tune", "zerolatency", "-f", "h264", str(source),
+        "-frames:v", "105" if audio else "30", "-c:v", "libx264", "-tune", "zerolatency", "-f", "h264", str(source),
     ], check=True, timeout=15)
     monkeypatch.setattr(settings, "owlet_tutk_bin", str(BINARY))
     monkeypatch.setattr(settings, "sensors_enabled", True)
@@ -171,7 +188,7 @@ def test_sensor_reply_timeout_restarts_worker_and_recovers(tmp_path, monkeypatch
             "--uid", UID, "--security", "dtls", "--h264", str(source),
             *([] if sensors else ["--loop"]),
             *(["--sensors"] if sensors else []),
-            env={**os.environ, "OWLET_TUTK_PASSWORD": PASSWORD, "OWLET_TUTK_AUTHKEY": AUTH_KEY},
+            env={**os.environ, **fixture_env, "OWLET_TUTK_PASSWORD": PASSWORD, "OWLET_TUTK_AUTHKEY": AUTH_KEY},
             stdout=asyncio.subprocess.PIPE)
         ready = await asyncio.wait_for(proc.stdout.readline(), 5)
         assert ready.startswith(b"listening 127.0.0.1:")
@@ -207,6 +224,14 @@ def test_sensor_reply_timeout_restarts_worker_and_recovers(tmp_path, monkeypatch
                 "-count_frames", "-show_entries", "stream=codec_name,nb_read_frames", "-of", "json", str(output)], timeout=10))
             assert probe["streams"][0]["codec_name"] == "h264"
             assert int(probe["streams"][0]["nb_read_frames"]) > 0
+            if audio:
+                track = json.loads(subprocess.check_output(["ffprobe", "-v", "error",
+                    "-select_streams", "a:0", "-count_frames", "-show_entries",
+                    "stream=codec_name,nb_read_frames,sample_rate", "-of", "json",
+                    str(output)], timeout=10))["streams"][0]
+                assert track["codec_name"] == "aac" and track["sample_rate"] == "48000"
+                assert int(track["nb_read_frames"]) > 20
+                assert store.diagnostics(cam_id)["count"] == 1
         finally:
             await manager.shutdown()
             if peer.returncode is None:

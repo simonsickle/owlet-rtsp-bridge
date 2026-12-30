@@ -14,14 +14,23 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -r owlet-rtsp/requirements.txt pytest==8.3.4
-          .venv/bin/python -m pytest -q owlet-rtsp/tests/test_units.py owlet-rtsp/tests/test_login_flow.py owlet-rtsp/tests/test_sensors.py
-      - name: Native worker timeout and recovery
+          .venv/bin/python -m pytest -q owlet-rtsp/tests/test_units.py owlet-rtsp/tests/test_login_flow.py owlet-rtsp/tests/test_sensors.py owlet-rtsp/tests/test_audio_plan.py owlet-rtsp/tests/test_health.py
+      - name: Native sensor recovery with video and optional AAC
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg
           cargo build --locked --release --features dtls --manifest-path owlet-tutk/Cargo.toml
           command -v ffmpeg
+          command -v ffprobe
           test -x owlet-tutk/target/release/owlet-tutk
           .venv/bin/python -m pytest -q owlet-rtsp/tests/test_native_e2e.py
       - name: Compose configuration
-        run: docker compose config --quiet
+        run: |
+          for audio in 0 1; do
+            for sensors in 0 1; do
+              OWLET_V2_LIVE_AUDIO="$audio" OWLET_SENSORS="$sensors" docker compose config --format json |
+                jq -e --arg a "$audio" --arg s "$sensors" '
+                  .services["owlet-rtsp"].environment |
+                  .OWLET_V2_LIVE_AUDIO == $a and .OWLET_SENSORS == $s'
+            done
+          done

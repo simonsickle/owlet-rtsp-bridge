@@ -126,8 +126,6 @@ async def relay_audio(read_fd: int, fifo: str, stop: asyncio.Event,
                 if len(pending) > 65536:  # no sync word in a long stretch
                     del pending[:-8192]
                 for frame in split_adts(pending):
-                    if on_frame is not None:
-                        on_frame()
                     if out is None:
                         try:
                             out = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
@@ -142,7 +140,8 @@ async def relay_audio(read_fd: int, fifo: str, stop: asyncio.Event,
                         dropped += 1  # could be split by a partial write
                         continue
                     try:
-                        os.write(out, frame)
+                        if os.write(out, frame) == len(frame) and on_frame is not None:
+                            on_frame()
                     except BlockingIOError:
                         dropped += 1
                     except BrokenPipeError:
@@ -265,7 +264,16 @@ def native_plan(camera: dict[str, Any]) -> Plan:
                     await proc.wait()
                     break
                 writer.write(chunk)
-                await writer.drain()
+                # ffmpeg may block opening its audio FIFO if the camera never
+                # sends audio. Bound backpressure even while stdout is full.
+                if relay is None:
+                    await writer.drain()
+                else:
+                    try:
+                        await asyncio.wait_for(writer.drain(), 2 * settings.video_stall_seconds)
+                    except asyncio.TimeoutError:
+                        stalled = "media publisher blocked"
+                        break
         finally:
             # A cancelled feeder can have a full stdout pipe. Drain it after
             # killing the child so the asyncio transport can finish wait().
@@ -303,8 +311,12 @@ def native_plan(camera: dict[str, Any]) -> Plan:
             raise SourceUnavailable("Audio gain must be between -20 and 30 dB")
 
         plan.audio_read_fd, plan.audio_write_fd = os.pipe()
-        plan.audio_fifo = os.path.join(tempfile.mkdtemp(prefix="owlet-audio-"), "audio.aac")
-        os.mkfifo(plan.audio_fifo, 0o600)
+        try:
+            plan.audio_fifo = os.path.join(tempfile.mkdtemp(prefix="owlet-audio-"), "audio.aac")
+            os.mkfifo(plan.audio_fifo, 0o600)
+        except OSError:
+            plan.close()
+            raise
 
         # Both inputs are stamped with the time they reach ffmpeg, and -copyts
         # keeps those stamps comparable across the two inputs. Without this,

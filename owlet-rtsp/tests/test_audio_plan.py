@@ -50,6 +50,26 @@ def test_live_audio_adds_aac_input_and_closes_pipes(monkeypatch):
     plan.close()  # closing twice is safe
 
 
+def test_fifo_setup_failure_closes_pipe_and_removes_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("OWLET_V2_LIVE_AUDIO", "1")
+    fifo_dir = tmp_path / "audio"
+    fifo_dir.mkdir()
+    monkeypatch.setattr(sources.tempfile, "mkdtemp", lambda **kw: str(fifo_dir))
+    pipe = os.pipe()
+    monkeypatch.setattr(os, "pipe", lambda: pipe)
+
+    def fail_fifo(path, mode):
+        raise PermissionError("fixture")
+
+    monkeypatch.setattr(os, "mkfifo", fail_fifo)
+    with pytest.raises(PermissionError, match="fixture"):
+        sources.native_plan(CAMERA)
+    assert not fifo_dir.exists()
+    for fd in pipe:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
 @pytest.mark.parametrize("gain", ["loud", "31", "-21"])
 def test_live_audio_rejects_bad_gain(monkeypatch, gain):
     monkeypatch.setenv("OWLET_V2_LIVE_AUDIO", "1")
@@ -101,4 +121,4 @@ def test_relay_drops_whole_frames_until_ffmpeg_reads_then_forwards(tmp_path):
     got, dropped = asyncio.run(run())
     assert got == fresh
     assert dropped == 3
-    assert len(heard) == 4
+    assert len(heard) == 1  # only the delivered frame counts as progress
