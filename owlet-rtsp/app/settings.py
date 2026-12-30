@@ -36,6 +36,9 @@ class Settings:
     )
     mediamtx_bin: str = field(default_factory=lambda: os.environ.get("MEDIAMTX_BIN", "mediamtx"))
     owlet_tutk_bin: str = field(default_factory=lambda: os.environ.get("OWLET_TUTK_BIN", "owlet-tutk"))
+    # Seconds without video, once streaming, before a session is restarted
+    # and before /api/health reports the stream as down.
+    video_stall_seconds: int = field(default_factory=lambda: max(5, _int("OWLET_VIDEO_STALL_SECONDS", 15)))
 
     # Optional read-side auth on the published RTSP paths.
     rtsp_user: str = field(default_factory=lambda: os.environ.get("RTSP_USER", ""))
@@ -62,6 +65,17 @@ class Settings:
             "OWLET_CERT", DEFAULT_CERT
         )
     )
+
+    sensors_enabled: bool = field(default_factory=lambda: os.environ.get("OWLET_SENSORS", "0") == "1")
+    sensor_timeout: int = field(default_factory=lambda: max(0, _int("OWLET_SENSOR_TIMEOUT", 120)))
+    mqtt_host: str = field(default_factory=lambda: os.environ.get("OWLET_MQTT_HOST", ""))
+    mqtt_port: int = field(default_factory=lambda: _int("OWLET_MQTT_PORT", 1883))
+    mqtt_username: str = field(default_factory=lambda: os.environ.get("OWLET_MQTT_USERNAME", ""))
+    mqtt_password: str = field(default_factory=lambda: os.environ.get("OWLET_MQTT_PASSWORD", ""))
+    mqtt_tls: bool = field(default_factory=lambda: os.environ.get("OWLET_MQTT_TLS", "0") == "1")
+    mqtt_prefix: str = field(default_factory=lambda: os.environ.get("OWLET_MQTT_PREFIX", "owlet_native"))
+    mqtt_discovery_prefix: str = field(default_factory=lambda: os.environ.get("OWLET_MQTT_DISCOVERY_PREFIX", "homeassistant"))
+    mqtt_birth_topic: str = field(default_factory=lambda: os.environ.get("OWLET_MQTT_BIRTH_TOPIC", "homeassistant/status"))
 
     session_cookie: str = "owletrtsp"
 

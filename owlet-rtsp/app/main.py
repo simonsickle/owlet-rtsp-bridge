@@ -17,6 +17,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db
+from .sensors import store as sensor_store, publisher as sensor_publisher
 from .media import MediaServer, WorkerManager, path_for
 from .owlet_id import OwletIdClient, OwletIdError, SessionExpired
 from .settings import settings
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI):
     app.state.worker_lock = asyncio.Lock()
     app.state.sync_error = None
     await server.start()
+    sensor_publisher.start(db.list_cameras)
     task = asyncio.create_task(background_loop())
     try:
         yield
@@ -57,6 +59,7 @@ async def lifespan(app: FastAPI):
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        await sensor_publisher.stop()
         await manager.shutdown()
         await server.stop()
         db.close()
@@ -190,14 +193,55 @@ async def logout(request: Request) -> Response:
     return response
 
 
+_stream_seen: dict[str, tuple[int, float]] = {}
+
+
+def stale_streams(statuses: list[dict[str, Any]], now: float) -> list[str]:
+    """Paths that are down: not ready, output bytes stopped, or the camera's
+    video or audio input stopped. Each is reported as path:reason."""
+    limit = settings.video_stall_seconds
+    stale = []
+    for info in statuses:
+        path, received = info["path"], info.get("bytes_received") or 0
+        seen = _stream_seen.get(path)
+        if seen is None or seen[0] != received:
+            seen = _stream_seen[path] = (received, now)
+        if not info.get("ready"):
+            stale.append(f"{path}:not-ready")
+        elif now - seen[1] > limit:
+            stale.append(f"{path}:output")
+        elif info.get("video_seen") is not None and now - info["video_seen"] > limit:
+            stale.append(f"{path}:video")
+        elif info.get("audio") and (info.get("audio_seen") is None
+                                    or now - info["audio_seen"] > limit):
+            stale.append(f"{path}:audio")
+    return stale
+
+
 @app.get("/api/health")
-async def health() -> dict[str, Any]:
-    return {"ok": True, "media": await server.healthy(), "time": time.time()}
+async def health() -> Response:
+    # 503 when a camera stream is down, so Docker and monitors see it. The
+    # process itself being up is not enough for a baby monitor.
+    now = time.time()
+    stale = stale_streams(await manager.status(), now)
+    media = await server.healthy()
+    ok = media and not stale
+    body = {"ok": ok, "media": media, "stale": [entry.rsplit(":", 1)[-1] for entry in stale], "time": now}
+    return JSONResponse(body, status_code=200 if ok else 503)
 
 
 @app.get("/api/state", dependencies=[Depends(require_auth)])
 async def api_state() -> dict[str, Any]:
     return await state()
+
+
+@app.get("/api/sensors", dependencies=[Depends(require_auth)])
+async def api_sensors() -> dict[str, Any]:
+    return {"enabled": settings.sensors_enabled, "cameras": [
+        {"id": c["id"], "name": c["name"], "sensors": sensor_store.snapshot(c["id"]),
+         "recovery": sensor_store.diagnostics(c["id"])}
+        for c in db.list_cameras()
+    ]}
 
 
 @app.post("/api/sync")

@@ -241,6 +241,9 @@ fn run_session(s: &Session, cfg: &Config, media: &Media) -> io::Result<()> {
     let mut frame = MediaFrame::new(&media.file[media.units[0].clone()])?;
     let mut frame_start = Instant::now();
     let interval = Duration::from_secs_f64(1.0 / f64::from(cfg.fps));
+    // Test fixture only: a single generated AAC/ADTS frame, repeated at 8 kHz.
+    let tone = std::env::var_os("OWLET_FAKE_AAC_FRAME").map(std::fs::read).transpose()?;
+    let mut audio_due = None;
     let mut eof = None;
     loop {
         if login_nonce.is_none() && begin.elapsed() >= cfg.timeout {
@@ -275,6 +278,21 @@ fn run_session(s: &Session, cfg: &Config, media: &Media) -> io::Result<()> {
                     buffer.remember(number, packet, link.retry_interval());
                 }
                 if frame.position == frame.count {
+                    if let (Some(aac), Some(due)) = (&tone, audio_due) {
+                        if Instant::now() >= due {
+                            let bytes = [&aac[..], &[0x88, 0, 0][..]].concat();
+                            let number = crate::av::packet::take(&mut tx.media_packet);
+                            let mut audio = tx.fragment(&Fragment {
+                                kind: 3, flags: 1, number, count: 1, position: 0,
+                                info_len: 3, frame: tx.media_frame, stream: tx.media_frame, bytes: &bytes,
+                            });
+                            tx.media_frame = tx.media_frame.wrapping_add(1);
+                            if tx.resend { link.stamp_media(&mut audio); }
+                            channel.send(&audio)?;
+                            if tx.resend { buffer.remember(number, audio, link.retry_interval()); }
+                            audio_due = Some(due + Duration::from_millis(128));
+                        }
+                    }
                     index += 1;
                     if index == media.units.len() {
                         if !cfg.repeat {
@@ -324,9 +342,18 @@ fn run_session(s: &Session, cfg: &Config, media: &Media) -> io::Result<()> {
             continue;
         };
         if f.kind == 0 {
-            if let Some((kind, body, number)) = controls.accept(f) {
+            if let Some((subtype, kind, body, number)) = controls.accept(f) {
                 ack.io = number;
-                if !streaming && kind == cfg.start.0 && body == cfg.start.1 {
+                if subtype == crate::av::ioctrl::USER && kind == 0x0300 && body == [0; 8] {
+                    audio_due = Some(Instant::now());
+                }
+                if cfg.sensors && subtype == crate::av::ioctrl::USER && kind == crate::sensors::REQUEST && body == [0; 4] {
+                    let reading = [22i32.to_le_bytes(), 45i32.to_le_bytes(), [0;4], [0;4]].concat();
+                    for packet in tx.control(crate::av::ioctrl::USER, crate::sensors::RESPONSE, &reading)? {
+                        channel.send(&packet)?;
+                    }
+                }
+                if subtype == crate::av::ioctrl::USER && !streaming && kind == cfg.start.0 && body == cfg.start.1 {
                     streaming = true;
                     frame_start = Instant::now();
                 }
