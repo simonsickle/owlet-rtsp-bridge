@@ -55,6 +55,8 @@ Compose reads the root `.env` file. Run `docker compose up -d` after you change 
 | `OWLET_KMS_BASE` | `https://camera-kms.owletdata.com` | Camera credential service. |
 | `OWLET_PACKAGE` | `com.owletcare.sleep` | Android package for Firebase requests. |
 | `OWLET_CERT` | Built-in Owlet signing certificate fingerprint | Certificate fingerprint for Firebase requests. |
+| `OWLET_V2_LIVE_AUDIO` | Empty | Set to `1` to request the camera microphone and publish it as an AAC track (48 kHz stereo, 128 kbps) next to the video. |
+| `OWLET_V2_AUDIO_GAIN_DB` | `10` | Audio gain in dB, from -20 to 30. A limiter keeps peaks below clipping. |
 
 ## Optional local temperature and humidity
 
@@ -159,7 +161,7 @@ For a local deployment that uses an existing MediaMTX instance, configure read a
 
 ## Limits
 
-The client supports video and optional local temperature/humidity telemetry; audio is not implemented. It connects on the LAN only. The camera must be reachable by UDP. Sign-in and camera sync require internet access. Original video hardware testing covered model E96LM72 with firmware 4.2.146; sensor validation on firmware 4.2.11 is described above.
+The native client streams video over the LAN and supports optional microphone audio and temperature/humidity readings. Two-way talk is unsupported. The camera must be reachable by UDP. Sign-in and camera sync require internet access. Original video hardware testing covered model E96LM72 with firmware 4.2.146. Audio and sensor testing together covered an Owlet Cam on firmware 4.2.11.
 
 See the protocol notes in [owlet-tutk/spec/](owlet-tutk/spec/).
 

@@ -207,6 +207,9 @@ fn login(channel: &mut Channel<'_>, cfg: &Config, version: u8, begin: Instant) -
     }
     Err(timeout("AV login timeout (-20011)"))
 }
+/// TUTK IOCtrl type that asks the camera to start sending audio.
+const IOTYPE_AUDIOSTART: u32 = 0x0300;
+
 pub fn stream(socket: Arc<dyn Datagram>, cfg: &Config, out: &mut dyn Write) -> io::Result<()> {
     stream_with_sensors(socket, cfg, out, &mut |_| {})
 }
@@ -221,6 +224,14 @@ pub fn stream_with_sensors(socket: Arc<dyn Datagram>, cfg: &Config, out: &mut dy
     let mut tx = Sender::new(resend);
     let mut controls = Controls::default();
     let mut frames = Reassembly::new(resend);
+
+    if let Some(value) = std::env::var_os("OWLET_AUDIO_FD") {
+        let fd = value.to_string_lossy().parse::<u32>().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid OWLET_AUDIO_FD")
+        })?;
+
+        frames.enable_audio_output(fd)?;
+    }
     let mut ack = Ack::new(resend);
     let mut link = Link::new();
     let mut last_ack = Instant::now();
@@ -232,6 +243,11 @@ pub fn stream_with_sensors(socket: Arc<dyn Datagram>, cfg: &Config, out: &mut dy
     let mut due = streaming;
     let mut sent = false;
     let mut started = false;
+
+    // Live audio is requested only when the caller passed an output descriptor.
+    let audio_enabled = std::env::var_os("OWLET_AUDIO_FD").is_some();
+    let mut audio_requested = false;
+    let mut audio_info_reported = false;
     let mut control_gaps = 0u64;
     loop {
         if !started && streaming.elapsed() >= cfg.timeout {
@@ -299,6 +315,16 @@ pub fn stream_with_sensors(socket: Arc<dyn Datagram>, cfg: &Config, out: &mut dy
         if cfg.sensors { poller.acknowledge(&b); }
         if Ack::acknowledges(&b, end_io) {
             started = true;
+
+            if audio_enabled && !audio_requested {
+                let payload = [0u8; 8];
+                for packet in tx.control(USER, IOTYPE_AUDIOSTART, &payload)? {
+                    channel.send(&packet)?;
+                }
+                audio_requested = true;
+                eprintln!("[audio] AUDIOSTART sent");
+            }
+
             continue;
         }
         let Some(f) = Fragment::parse(&b) else {
@@ -323,6 +349,26 @@ pub fn stream_with_sensors(socket: Arc<dyn Datagram>, cfg: &Config, out: &mut dy
             }
         } else {
             new_media = true;
+
+            if audio_enabled && (f.kind == 3 || f.kind == 4) {
+                let info_len = f.info_len as usize;
+
+                if !audio_info_reported && info_len >= 3 && f.bytes.len() >= info_len {
+                    let info = &f.bytes[f.bytes.len() - info_len..];
+                    let codec = u16::from_le_bytes([info[0], info[1]]);
+
+                    eprintln!(
+                        "[audio] codec=0x{:04x} flags=0x{:02x} info_len={} payload_bytes={}",
+                        codec,
+                        info[2],
+                        info_len,
+                        f.bytes.len() - info_len
+                    );
+
+                    audio_info_reported = true;
+                }
+            }
+
             ack.observe(f.number);
             if let Some(frame) = frames.accept(f) {
                 out.write_all(&frame)?;
@@ -334,6 +380,8 @@ pub fn stream_with_sensors(socket: Arc<dyn Datagram>, cfg: &Config, out: &mut dy
             }
             frames.check_receive_window()?;
         }
+        frames.check_audio_output()?;
+
         // ACK duplicate controls too. The previous ACK may have been lost.
         if f.kind == 0 || b[1] & 4 != 0 {
             channel.send(&ack.packet(&mut tx, streaming.elapsed().as_millis() as u16))?;

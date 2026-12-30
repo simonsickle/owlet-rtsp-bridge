@@ -43,4 +43,4 @@ The vendor-client interop result is in [evidence/vendor_interop_report.json](evi
 
 ## Limits
 
-The client supports LAN video and optional temperature/humidity telemetry. Original video hardware testing covered model E96LM72 with firmware 4.2.146. Temperature/humidity were additionally verified on an Owlet Cam with firmware 4.2.11; support on other firmware is not guaranteed. Audio, two-way talk, and relay streaming are outside the release. See the [camera test record](evidence/real_camera.md).
+The client supports LAN video and optional temperature/humidity telemetry. With `OWLET_AUDIO_FD` set to an open, writable file descriptor, it sends AUDIOSTART after video startup and writes audio frames to that descriptor. This works alongside `--sensors`. Original video hardware testing covered model E96LM72 with firmware 4.2.146. Audio and telemetry together were verified on an Owlet Cam with firmware 4.2.11. Two-way talk and relay streaming are unsupported. See the [camera test record](evidence/real_camera.md).
